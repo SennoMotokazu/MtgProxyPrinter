@@ -1,6 +1,7 @@
 ﻿using MtgProxyPrinterEs.Models;
 using Newtonsoft.Json;
 using System.Net.Http;
+using System.Text.RegularExpressions;
 
 namespace MtgProxyPrinterEs.Services
 {
@@ -31,6 +32,19 @@ namespace MtgProxyPrinterEs.Services
             client.DefaultRequestHeaders.Add("User-Agent", "MtgProxyPrinter/1.0");
             client.DefaultRequestHeaders.Add("Accept", "application/json");
             return client;
+        }
+
+        /// <summary>
+        /// Normalizes double-faced card names to the format expected by Scryfall.
+        ///
+        /// This is primarily intended for split cards and aftermath cards,
+        /// where different deck exporters may use "/", "//", or "///"
+        /// as separators. All variants are converted to Scryfall's
+        /// canonical " // " separator.
+        /// </summary>
+        private static string NormalizeSplitCardName(string name)
+        {
+            return Regex.Replace(name.Trim(), @"\s*/+\s*", " // ");
         }
 
         /// <summary>
@@ -146,19 +160,36 @@ namespace MtgProxyPrinterEs.Services
         {
             try
             {
-                var query = Uri.EscapeDataString($"!\"{name}\" lang:{lang}");
+                var normalized = NormalizeSplitCardName(name);
+                var query = Uri.EscapeDataString($"!\"{normalized}\" lang:{lang}");
                 var response = await GetSearchAsync($"cards/search?q={query}");
                 if (!response.IsSuccessStatusCode) return null;
 
                 var json = await response.Content.ReadAsStringAsync();
                 var result = JsonConvert.DeserializeObject<ScryfallSearchResult>(json);
-                return result?.Data?
-                    .FirstOrDefault(
-                        x => x.Name.Equals(
-                            name,
+                var cards = result?.Data;
+                if (cards == null) return null;
+                // Exact match with full card name (primary)
+                var exactMatch = cards.FirstOrDefault(
+                    x => x.Name.Equals(
+                        normalized,
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                );
+                if (exactMatch != null)
+                {
+                    return exactMatch;
+                }
+
+                // Fallback to match with face name
+                return cards.FirstOrDefault(
+                    x => x.CardFaces?.Any(
+                        f => f.Name.Equals(
+                            normalized,
                             StringComparison.OrdinalIgnoreCase
                         )
-                    );
+                    ) == true
+                );
             }
             catch { return null; }
         }
